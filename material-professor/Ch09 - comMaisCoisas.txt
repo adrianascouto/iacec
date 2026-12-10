@@ -1,0 +1,109 @@
+# Joao Mendes Moreira (FEUP)
+#######################################################
+# Experimental setup Training, validation and test sets
+#######################################################
+library(AppliedPredictiveModeling)
+library(readxl)
+breast_cancer_wisconsin <- read_excel("C:/Users/jpmm/Desktop/backup/Investigacao/Datasets/BreastCancerWisconsin/breast-cancer-wisconsin.xlsx")
+bcw <- breast_cancer_wisconsin[,-c(1,7)]
+n <- nrow(bcw)
+permut <- sample(c(1:n),n,replace=F)
+ord <- order(permut)
+bcw.shuffled <- bcw[ord,]
+prop.val <- 0.3
+k <- round(prop.val*n)
+bcw.val <- bcw.shuffled[1:k,]
+bcw.eval <- bcw.shuffled[(k+1):n,]
+
+# Hyperparameter tuning
+
+# Feature selection
+library(caret)
+library(FSinR)
+set.seed(123)
+ctrl <- trainControl(method = "boot")
+tune.k <- train(Class ~ ., data = bcw.val,
+             method = "knn",
+             tuneLength = 12,
+             trControl = ctrl)
+tune.k
+evaluator <- wrapperEvaluator("knn")
+searcher <- searchAlgorithm('sequentialFloatingBackwardSelection')
+sel.features <- featureSelection(bcw.val, 'Class', searcher, evaluator)
+sel.features$bestFeatures
+sel.features$bestValue
+##############################################
+# k-fold cross-validation using library caret
+##############################################
+set.seed(1) #setting a seed allows to reproduce results
+library(caret)
+library(class)
+#cross-validation
+k.fold <- 10
+cvSplits <-createFolds(rownames(bcw.eval), k=k.fold,returnTrain=FALSE)
+str(cvSplits)
+k <- 11
+res.idx <- c()
+res.target <- c()
+res.NB <- c()
+for (i in 1:k.fold) {
+  fold <- cvSplits[[i]]
+  cvTest <- bcw.eval[fold,]
+  cvTrain <- bcw.eval[-fold,]
+#  cvTrain <- rbind(cvTrain,bcw.val)
+# Naive Bayes
+  library(naivebayes)
+  model1 <- naive_bayes(Class ~ ., cvTrain)
+  test1 <- predict(model1, cvTest[,-ncol(cvTest)], type="prob")
+  test1 <- as.data.frame(test1)
+  for (j in 1:nrow(cvTest)) {
+    res.idx <- c(res.idx, fold[j])
+    res.target <- c(res.target, cvTest[j, ncol(cvTest)])
+    if (test1[j,1] > test1[j,2])
+      res.NB <- c(res.NB, "Benign")    else 
+      res.NB <- c(res.NB, "Malignant")
+  }
+}
+#AUC <- function(trues,preds,...) {
+#  library(AUC) #install.packages("AUC")
+#  c(auc=AUC::auc(roc(preds,trues)))}
+results <- as.data.frame(NULL)
+results <- rbind(results, res.idx)
+res.target2 <- c()
+for (i in 1:length(res.target))  res.target2<-c(res.target2,res.target[i])
+names(res.target2)<-names(res.idx)
+results <- rbind(results, res.target2)
+results <- rbind(results, res.NB)
+results <- t(results)
+results <- as.data.frame(results)
+colnames(results) <- c("idx.bcw","target","NB")
+#auc.NB <- auc(roc(results$NB,results$target))
+#auc.NB
+acc <- length(which(results$NB==results$target))/length(results$target)
+acc
+##############################################
+# Using the performanceEstimation library
+##############################################
+library(performanceEstimation)
+
+dataset <- breast_cancer_wisconsin[,-c(1,7)]
+formula <- Class ~.
+
+f.nb <- function (form, train, test, opt=1,...) {
+  tgt <- which(colnames(train)==as.character(form[[2]]))
+  m <- naive_bayes(form, data=train)
+  p <- predict(m, test, type="prob")
+  res <- list(trues=test[,tgt], preds=p)
+  res }
+
+# Function to calculate RMSE
+AUC <- function(trues,preds,...) {
+  library(AUC) #install.packages("AUC")
+  c(auc=AUC::auc(roc(preds,trues)))}
+
+exp1 <- performanceEstimation::performanceEstimation(
+  PredTask(formula,dataset), # formula and dataset must be defined
+  c(workflowVariants("f.nb", opt=c(1))),
+  EstimationTask(metrics="AUC",method=CV(nReps = 1, nFolds=10), evaluator="AUC"))
+
+performanceEstimation::rankWorkflows(exp1, top = 1, maxs = TRUE)
